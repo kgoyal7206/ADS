@@ -169,7 +169,12 @@ RECORDED = {
     "demo6": dict(title="Demo 6: real raw ADS-B messages (aircraft 406B90, pyModeS sample, 2016) "
                         "through our decoder and filters",
                   turn_label="from the velocity messages (change of track)", run="build/demo6_real_raw.exe"),
+    "demo6a": dict(title="Demo 6a: same real messages as demo 6, with whole-second times (not spread "
+                         "within each second)",
+                   turn_label="from the velocity messages (change of track)",
+                   run="build/demo6a_whole_seconds.exe"),
 }
+NO_FIX = "#9b59b6"   # IMM without the long-gap rules (demo 4a)
 
 
 def plot_recorded(name, title, turn_label, run):
@@ -322,8 +327,69 @@ def summary_by_gap(ax, t, gaps, err, methods, LONG_GAP):
     style(ax, "4. Error grouped by time since the previous position (marker = RMS)", "error (m)", "")
 
 
+def plot_gap_demo(name="demo4a", gap=(15, 45), turn=(5, 17)):
+    """Demo 4a: a turn, then 30 s without messages. Raw, dead reckoning, Kalman,
+    and the IMM with and without the long-gap rules, against the true path."""
+    fixes, track = read(DIR / f"{name}_fixes.csv"), read(DIR / f"{name}_track.csv")
+    nofix = read(DIR / f"{name}_nogap_track.csv")
+    if fixes is None or track is None or nofix is None:
+        print(f"skipped {name}: run build/demo4a_turn_gap.exe first")
+        return
+    fig, (left, right) = plt.subplots(1, 2, figsize=(15, 6.5), gridspec_kw={"width_ratios": [1, 1.4]})
+    fig.suptitle("Demo 4a: turn (1.5°/s for 12 s), then 30 s without messages: "
+                 "IMM with and without the long-gap fix", fontsize=13, color=TEXT, x=0.01, ha="left")
+    km = lambda v: [x / 1000 for x in v]
+    te, tn = nums(track, "true_e"), nums(track, "true_n")
+    kt = nums(track, "t")
+    dr_rows = [i for i, v in enumerate(track["dr_e"]) if v not in ("", "nan")]
+    lines = (  # label, color, width, east, north, times, truth east, truth north
+        ("dead reckoning", TRUTH, 1, [float(track["dr_e"][i]) for i in dr_rows],
+         [float(track["dr_n"][i]) for i in dr_rows], [kt[i] for i in dr_rows],
+         [te[i] for i in dr_rows], [tn[i] for i in dr_rows]),
+        ("Kalman (straight only)", KALMAN, 2, nums(track, "kf_e"), nums(track, "kf_n"), kt, te, tn),
+        ("IMM without gap fix", NO_FIX, 2, nums(nofix, "imm_e"), nums(nofix, "imm_n"), kt, te, tn),
+        ("IMM with gap fix", IMM, 2.5, nums(track, "imm_e"), nums(track, "imm_n"), kt, te, tn),
+    )
+
+    # ---- Left: path from above ----------------------------------------------
+    left.plot(km(te), km(tn), "--", color=TRUTH, lw=1.5, label="true path")
+    left.plot(km(nums(fixes, "raw_e")), km(nums(fixes, "raw_n")), "o", color=RAW, ms=4, mec="white",
+              label="raw decoded positions")
+    for label, color, lw, e, n, *_ in lines[1:]:
+        left.plot(km(e), km(n), "-", color=color, lw=lw, label=label)
+    i0 = min(range(len(kt)), key=lambda i: abs(kt[i] - gap[0]))
+    left.annotate("messages stop", xy=(te[i0] / 1000, tn[i0] / 1000), xytext=(te[i0] / 1000 + 0.8, tn[i0] / 1000 - 1),
+                  fontsize=9, color="#666666", arrowprops=dict(arrowstyle="->", color="#999999"))
+    left.set_aspect("equal", adjustable="datalim")
+    style(left, "Path seen from above (true scale)", "east (km)", "north (km)")
+    left.legend(fontsize=8, frameon=False, loc="upper left")
+
+    # ---- Right: error over time ---------------------------------------------
+    right.axvspan(*gap, color="#f2f2f2", zorder=0)
+    right.text(sum(gap) / 2, 0.97, "no messages", transform=right.get_xaxis_transform(), fontsize=9,
+               color="#666666", ha="center", va="top")
+    right.axvspan(*turn, ymax=0.03, color=RAW, alpha=0.4, lw=0)
+    right.text(turn[0], 0.04, "turning", transform=right.get_xaxis_transform(), fontsize=8, color="#666666")
+    raw_err = errors(nums(fixes, "raw_e"), nums(fixes, "raw_n"), nums(fixes, "true_e"), nums(fixes, "true_n"))
+    right.plot(nums(fixes, "t"), raw_err, "o", color=RAW, ms=4, mec="white", label=f"raw: {stats(raw_err)}")
+    for label, color, lw, e, n, tt, ae, an in lines:
+        err = errors(e, n, ae, an)
+        right.plot(tt, err, "-", color=color, lw=lw, label=f"{label}: {stats(err)}")
+    right.set_ylim(bottom=0)
+    style(right, "Distance from the true position", "time (s)", "error (m)")
+    right.legend(fontsize=8.5, frameon=False, loc="upper left")
+    fig.text(0.01, 0.01, "The fix assumes a turn has ended after 10 s without data. Here it has (the turn ends "
+             "2 s into the gap). If the aircraft were still turning, the IMM without the fix would do better: "
+             "see the second table printed by the demo.", fontsize=8.5, color="#666666")
+    out = DIR / f"{name}.png"
+    fig.savefig(out, dpi=110, facecolor="white", bbox_inches="tight")
+    plt.close(fig)
+    print("wrote", out)
+
+
 if __name__ == "__main__":
     for name, settings in DEMOS.items():
         plot(name, *settings)
+    plot_gap_demo()
     for name, settings in RECORDED.items():
         plot_recorded(name, **settings)

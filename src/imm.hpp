@@ -45,7 +45,7 @@ public:
         // flight (gap_straight_prob, the rest split across the turn models) before
         // predicting. After gap_reinit_s the old track is dropped and restarted.
         double gap_reset_s       = 10.0;
-        double gap_straight_prob = 0.9;
+        double gap_straight_prob = 0.99;
         double gap_reinit_s      = 60.0;
     };
 

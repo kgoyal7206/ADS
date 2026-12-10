@@ -38,7 +38,6 @@ constexpr double LAT0 = 40.0, LON0 = -75.0;
 constexpr uint32_t ICAO = 0xABC123;
 constexpr double SPEED = 230.0;        // m/s
 constexpr double NOISE = 10.0;         // m, std dev of position noise (each direction)
-constexpr int N_POSITIONS = 20;        // position messages, one per second from t = 1 s
 
 // Metres east/north of the start point <-> latitude/longitude
 inline double to_lat(double n) { return LAT0 + n / M_PER_DEG; }
@@ -46,15 +45,22 @@ inline double to_lon(double e) { return LON0 + e / (M_PER_DEG * std::cos(LAT0 * 
 inline double to_n(double lat) { return (lat - LAT0) * M_PER_DEG; }
 inline double to_e(double lon) { return (lon - LON0) * M_PER_DEG * std::cos(LAT0 * PI / 180); }
 
-// The true flight: straight north, then (optionally) a steady right turn
+// The true flight: straight north, then (optionally) a steady turn, then
+// (optionally) straight again. Messages can be cut off for a while (dropout).
 struct Flight {
-    double turn_rate_dps = 0.0;   // 0 = straight
+    double turn_rate_dps = 0.0;   // 0 = straight, + = right
     double turn_start_s  = 5.0;
+    double turn_end_s    = 1e9;   // default: keeps turning
+    int    n_positions   = 20;    // position messages, one per second from t = 1 s
+    double dropout_start_s = -1, dropout_end_s = -1;   // no messages in [start, end)
+
+    bool dropped(double t) const { return t >= dropout_start_s && t < dropout_end_s; }
 
     struct State { double e, n, ve, vn; };
 
     double heading(double t) const {   // radians, 0 = north, clockwise
-        return std::max(0.0, t - turn_start_s) * turn_rate_dps * PI / 180;
+        double turning_s = std::clamp(t, turn_start_s, turn_end_s) - turn_start_s;
+        return turning_s * turn_rate_dps * PI / 180;
     }
     State at(double t) const {
         const double dt = 0.001;       // integrate in small steps
@@ -81,7 +87,11 @@ inline const char* decision(Imm::Result r) {
 }
 
 // Which filters to run on the same messages
-struct Filters { bool kalman = false; bool imm = false; };
+struct Filters {
+    bool kalman = false;
+    bool imm = false;
+    bool imm_gap_handling = true;   // false = IMM without the long-gap rules (as before the fix)
+};
 
 struct Stats { double rms = 0, median = 0; int rejected = 0, resets = 0; };
 struct Summary { double raw_rms = 0, raw_median = 0; int positions = 0; Stats dr, kf, imm; };
@@ -118,6 +128,7 @@ inline Summary run(const std::string& name, const Flight& flight, Filters use) {
     Kalman1D kf_e(cfg), kf_n(cfg);   // current filter: one 1D filter per direction
     Imm::Config icfg;
     icfg.pos_noise_m = NOISE;
+    if (!use.imm_gap_handling) icfg.gap_reset_s = icfg.gap_reinit_s = 1e9;   // never triggers
     Imm imm(icfg);                   // IMM: straight + turn models
     PositionPairDecoder pairs;
 
@@ -132,11 +143,11 @@ inline Summary run(const std::string& name, const Flight& flight, Filters use) {
     double last_e = 0, last_n = 0, last_t = 0, last_ve = 0, last_vn = 0;
 
     // Walk through time in 0.1 s ticks; messages arrive at whole and half seconds
-    for (int tick = 10; tick <= (N_POSITIONS + 1) * 10; ++tick) {
+    for (int tick = 10; tick <= (flight.n_positions + 1) * 10; ++tick) {
         double t = tick / 10.0;
         Flight::State s = flight.at(t);
 
-        if (tick % 10 == 0 && tick / 10 <= N_POSITIONS) {
+        if (tick % 10 == 0 && tick / 10 <= flight.n_positions && !flight.dropped(t)) {
             // Position message, with noise
             CprFormat fmt = ((tick / 10) % 2 == 1) ? CprFormat::Even : CprFormat::Odd;
             double ne = s.e + pos_noise(rng), nn = s.n + pos_noise(rng);
@@ -159,7 +170,7 @@ inline Summary run(const std::string& name, const Flight& flight, Filters use) {
             }
         }
 
-        if (any_filter && tick % 10 == 5) {
+        if (any_filter && tick % 10 == 5 && !flight.dropped(t)) {
             // Ground-speed message
             double ve = (s.ve + vel_noise(vel_rng)) / MPS_PER_KT;
             double vn = (s.vn + vel_noise(vel_rng)) / MPS_PER_KT;
