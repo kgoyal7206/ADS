@@ -14,8 +14,8 @@
 // the curve, with no rejections or resets.
 //
 // The 1.5 deg/s turn exactly matches one of the IMM's models, which flatters
-// it. So we also run turns that DON'T match a model (2.2 deg/s right, and a
-// 3 deg/s left turn) and print their errors, without plotting them.
+// it. So we also run turns that DON'T match a model (2.2 deg/s right and left)
+// and a 3 deg/s left turn, and print their errors, without plotting them.
 //
 // Run from the project folder:  ./build/demo4_turn_imm.exe
 // Then plot:                    python demos/plot_demos.py
@@ -29,9 +29,9 @@ int main() {
     turn.turn_rate_dps = 1.5;
     sim::print_summary(sim::run("demo4", turn, both), both);
 
-    std::printf("\nOther turns (not plotted), average error in metres:\n");
-    std::printf("  %-34s %6s %8s %6s\n", "turn", "raw", "Kalman", "IMM");
-    for (double rate : {0.0, 1.5, 2.2, -3.0}) {
+    std::printf("\nOther turns (not plotted), error in metres, RMS / median:\n");
+    std::printf("  %-34s %13s %13s %13s\n", "turn", "dead reckon.", "Kalman", "IMM");
+    for (double rate : {0.0, 1.5, 2.2, -3.0, -2.2}) {
         sim::Flight f;
         f.turn_rate_dps = rate;
         sim::Summary s = sim::run("", f, both);
@@ -39,7 +39,8 @@ int main() {
         if (rate == 0) std::snprintf(label, sizeof label, "none (straight)");
         else std::snprintf(label, sizeof label, "%.1f deg/s %s%s", std::fabs(rate), rate > 0 ? "right" : "left",
                            (rate == 1.5 || rate == -3.0) ? " (matches a model)" : "");
-        std::printf("  %-34s %6.1f %8.1f %6.1f\n", label, s.raw_rms, s.kf.rms, s.imm.rms);
+        std::printf("  %-34s %5.1f / %5.1f %5.1f / %5.1f %5.1f / %5.1f\n", label, s.dr.rms, s.dr.median,
+                    s.kf.rms, s.kf.median, s.imm.rms, s.imm.median);
     }
     std::printf("\nCSV written to build/demos/. Plot: python demos/plot_demos.py\n");
     return 0;

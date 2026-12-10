@@ -45,6 +45,12 @@ static double rms(const std::vector<double>& v) {
     double s = 0; for (double x : v) s += x * x;
     return v.empty() ? 0 : std::sqrt(s / v.size());
 }
+static double median(std::vector<double> v) {
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    size_t k = v.size() / 2;
+    return v.size() % 2 ? v[k] : 0.5 * (v[k - 1] + v[k]);
+}
 
 int main(int argc, char** argv) {
     const char* path = argc > 1 ? argv[1] : "data/raw/pymodes/sample_data_adsb.csv";
@@ -178,11 +184,14 @@ int main(int argc, char** argv) {
     std::printf("%zu messages: %d bad hex, %d failed CRC (discarded), %d velocity, %d position frames, %d other\n",
                 lines.size(), bad_hex, bad_crc, n_vel, n_pos_frames, other);
     std::printf("%zu positions decoded and predicted, over %.0f s\n\n", err_imm.size(), lines.back().t - t0);
-    std::printf("How far each method's prediction was from the next real position (RMS):\n");
-    std::printf("  hold (repeat last position)   %7.1f m\n", rms(err_hold));
-    std::printf("  dead reckoning (no filter)    %7.1f m\n", rms(err_dr));
-    std::printf("  Kalman, straight only         %7.1f m   (%d positions rejected/reset)\n", rms(err_kf), kf_rej);
-    std::printf("  IMM, straight + turns         %7.1f m   (%d positions rejected/reset)\n", rms(err_imm), imm_rej);
+    std::printf("How far each method's prediction was from the next real position:\n");
+    std::printf("  %-30s %9s %9s\n", "", "RMS", "median");
+    std::printf("  %-30s %7.1f m %7.1f m\n", "hold (repeat last position)", rms(err_hold), median(err_hold));
+    std::printf("  %-30s %7.1f m %7.1f m\n", "dead reckoning (no filter)", rms(err_dr), median(err_dr));
+    std::printf("  %-30s %7.1f m %7.1f m   (%d positions rejected/reset)\n", "Kalman, straight only",
+                rms(err_kf), median(err_kf), kf_rej);
+    std::printf("  %-30s %7.1f m %7.1f m   (%d positions rejected/reset)\n", "IMM, straight + turns",
+                rms(err_imm), median(err_imm), imm_rej);
     std::printf("\nSplit by direction (RMS). Along-track is limited by the 1 s timestamps;\n"
                 "sideways is not, and shows how well turns are followed:\n");
     std::printf("  %-28s %10s %10s\n", "", "along", "sideways");

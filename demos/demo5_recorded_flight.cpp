@@ -84,6 +84,16 @@ static double rms(const std::vector<double>& v) {
     double s = 0; for (double x : v) s += x * x;
     return v.empty() ? 0 : std::sqrt(s / v.size());
 }
+static double median(std::vector<double> v) {
+    if (v.empty()) return 0;
+    std::sort(v.begin(), v.end());
+    size_t k = v.size() / 2;
+    return v.size() % 2 ? v[k] : 0.5 * (v[k - 1] + v[k]);
+}
+
+// Predictions are split into "normal" and "first one after a gap of more than
+// LONG_GAP_S" (the gap is the time since the previous position).
+static constexpr double LONG_GAP_S = 15.0;
 
 int main(int argc, char** argv) {
     if (argc < 2) {
@@ -129,6 +139,7 @@ int main(int argc, char** argv) {
                       "gap_s,imm_gap_s,p_straight_before,p_right_before,p_left_before\n");
 
     std::vector<double> err_hold, err_dr, err_kf, err_imm;
+    std::vector<double> split[2][3];   // [0] normal, [1] after a long gap; [dead reckoning, Kalman, IMM]
     bool have_pos = false, have_vel = false;
     double prev_e = 0, prev_n = 0, prev_t = 0, vel_e = 0, vel_n = 0;
     int n_pos = 0, kf_rej = 0, imm_rej = 0;
@@ -172,6 +183,10 @@ int main(int argc, char** argv) {
             err_dr.push_back(std::hypot(de - ev.a, dn - ev.b));
             err_kf.push_back(std::hypot(ke - ev.a, kn - ev.b));
             err_imm.push_back(std::hypot(ie - ev.a, in - ev.b));
+            int g = (ev.t - prev_t) > LONG_GAP_S;
+            split[g][0].push_back(err_dr.back());
+            split[g][1].push_back(err_kf.back());
+            split[g][2].push_back(err_imm.back());
             kf_rej  += kd >= 3;
             imm_rej += id >= 3;
             total_dt += ev.t - prev_t;
@@ -188,11 +203,23 @@ int main(int argc, char** argv) {
     std::printf("DEMO 5: recorded flight %s\n\n", argv[1]);
     std::printf("%d positions over %.0f s (one every %.1f s on average)\n\n",
                 n_pos, events.back().t, n_pos ? total_dt / n_pos : 0.0);
-    std::printf("How far each method's prediction was from the next real position (RMS):\n");
-    std::printf("  hold (repeat last position)   %7.1f m\n", rms(err_hold));
-    std::printf("  dead reckoning (no filter)    %7.1f m\n", rms(err_dr));
-    std::printf("  Kalman, straight only         %7.1f m   (%d positions rejected/reset)\n", rms(err_kf), kf_rej);
-    std::printf("  IMM, straight + turns         %7.1f m   (%d positions rejected/reset)\n", rms(err_imm), imm_rej);
+    std::printf("How far each method's prediction was from the next real position:\n");
+    std::printf("  %-30s %9s %9s\n", "", "RMS", "median");
+    std::printf("  %-30s %7.1f m %7.1f m\n", "hold (repeat last position)", rms(err_hold), median(err_hold));
+    std::printf("  %-30s %7.1f m %7.1f m\n", "dead reckoning (no filter)", rms(err_dr), median(err_dr));
+    std::printf("  %-30s %7.1f m %7.1f m   (%d positions rejected/reset)\n", "Kalman, straight only",
+                rms(err_kf), median(err_kf), kf_rej);
+    std::printf("  %-30s %7.1f m %7.1f m   (%d positions rejected/reset)\n", "IMM, straight + turns",
+                rms(err_imm), median(err_imm), imm_rej);
+    std::printf("\nSplit by the time since the previous position (RMS / median):\n");
+    std::printf("  %-30s %17s %17s %17s\n", "", "dead reckoning", "Kalman", "IMM");
+    const char* glabel[2] = {"normal (gap <= 15 s)", "first after a gap > 15 s"};
+    for (int g = 0; g < 2; ++g) {
+        char l[48]; std::snprintf(l, sizeof l, "%s, %zu", glabel[g], split[g][0].size());
+        std::printf("  %-30s", l);
+        for (int k = 0; k < 3; ++k) std::printf("  %6.1f / %6.1f m", rms(split[g][k]), median(split[g][k]));
+        std::printf("\n");
+    }
     std::printf("\nCSV written to build/demos/demo5.csv. Plot: python demos/plot_demos.py\n");
     return 0;
 }

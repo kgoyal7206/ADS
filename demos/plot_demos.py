@@ -47,6 +47,17 @@ def rms(v):
     return (sum(x * x for x in v) / len(v)) ** 0.5
 
 
+def median(v):
+    v = sorted(v)
+    k = len(v) // 2
+    return v[k] if len(v) % 2 else 0.5 * (v[k - 1] + v[k])
+
+
+def stats(v):
+    """Legend text: RMS and median of a list of errors"""
+    return f"RMS {rms(v):.0f} m, median {median(v):.0f} m"
+
+
 def style(ax, title, xlabel, ylabel):
     ax.set_title(title, fontsize=11, color=TEXT, loc="left")
     ax.set_xlabel(xlabel, fontsize=9)
@@ -111,16 +122,21 @@ def plot(name, title, turn_start, show_kf, show_imm, mark):
     left.legend(fontsize=8, frameon=False, loc="upper left")
 
     # ---- Right: error over time --------------------------------------------
-    right.plot(t, raw_err, "o-", color=RAW, lw=1.2, ms=5, mec="white", label=f"raw: average {rms(raw_err):.0f} m")
+    right.plot(t, raw_err, "o-", color=RAW, lw=1.2, ms=5, mec="white", label=f"raw: {stats(raw_err)}")
     if track:
         kt = nums(track, "t")
         te, tn = nums(track, "true_e"), nums(track, "true_n")
+        if show_imm and "dr_e" in track:   # demo 4: also dead reckoning (no filter)
+            rows = [i for i, v in enumerate(track["dr_e"]) if v not in ("", "nan")]
+            e = errors([float(track["dr_e"][i]) for i in rows], [float(track["dr_n"][i]) for i in rows],
+                       [te[i] for i in rows], [tn[i] for i in rows])
+            right.plot([kt[i] for i in rows], e, "-", color=TRUTH, lw=1, label=f"dead reckoning: {stats(e)}")
         if show_kf:
             e = errors(nums(track, "kf_e"), nums(track, "kf_n"), te, tn)
-            right.plot(kt, e, "-", color=KALMAN, lw=2, label=f"Kalman: average {rms(e):.0f} m")
+            right.plot(kt, e, "-", color=KALMAN, lw=2, label=f"Kalman: {stats(e)}")
         if show_imm:
             e = errors(nums(track, "imm_e"), nums(track, "imm_n"), te, tn)
-            right.plot(kt, e, "-", color=IMM, lw=2.5, label=f"IMM: average {rms(e):.0f} m")
+            right.plot(kt, e, "-", color=IMM, lw=2.5, label=f"IMM: {stats(e)}")
     if turn_start is not None:
         shade_turn(right, turn_start, t_end)
     style(right, "Distance from the true position", "" if show_imm else "time (s)", "error (m)")
@@ -202,7 +218,7 @@ def plot_recorded(name, title, turn_label, run):
     style(ax_path, "1. The flight, seen from above", "east (km)", "north (km)")
     ax_path.legend(fontsize=8, frameon=False, loc="lower right")
 
-    # ---- 2. Prediction error of every position, log scale ------------------------
+    # ---- 2. Prediction error of every position ------------------------------------
     for i in range(1, len(t)):
         if gaps[i] > LONG_GAP:
             ax_err.axvspan(t[i - 1], t[i], color="#f2f2f2", zorder=0)
@@ -216,14 +232,13 @@ def plot_recorded(name, title, turn_label, run):
             for i, ti in enumerate(t):
                 win = [err[k][j] for j in range(i, -1, -1) if ti - t[j] <= 30]
                 roll.append(rms(win))
-            ax_err.plot(t, roll, "-", color=color, lw=2, label=f"{label}: RMS {rms(err[k]):.0f} m")
+            ax_err.plot(t, roll, "-", color=color, lw=2, label=f"{label}: {stats(err[k])}")
         else:
-            ax_err.plot(t, [max(e, 1) for e in err[k]], marker, color=color, ms=5, mec="white",
-                        mew=0.6, alpha=0.9, linestyle="none", label=f"{label}: RMS {rms(err[k]):.0f} m")
-    ax_err.set_yscale("log")
-    ax_err.set_ylim(1, 10000)
-    style(ax_err, "2. Prediction error, averaged over the last 30 s" if dense else
-          "2. Error of each prediction (one dot per position received)", "time (s)", "error (m, log scale)")
+            ax_err.plot(t, err[k], marker, color=color, ms=5, mec="white",
+                        mew=0.6, alpha=0.9, linestyle="none", label=f"{label}: {stats(err[k])}")
+    ax_err.set_ylim(bottom=0)
+    style(ax_err, "2. Prediction error, RMS over the last 30 s" if dense else
+          "2. Error of each prediction (one dot per position received)", "time (s)", "error (m)")
     ax_err.legend(fontsize=8.5, frameon=False, loc="upper left")
 
     # ---- 3. Turn rate: aircraft's report vs IMM's belief ---------------------
@@ -258,20 +273,22 @@ def plot_recorded(name, title, turn_label, run):
 
 
 def dot_rows(ax, rows, methods):
-    """One row per category, one marker per method, value labels: a log-scale dot plot."""
+    """One row per category, one marker per method, value labels: a dot plot (linear axis).
+    values[k] is (RMS, median); the marker is at the RMS."""
+    top = max(v[0] for _, values, _ in rows for v in values.values())
+    pad = 0.02 * top
     for row, (_, values, note) in enumerate(rows):
         ax.axhline(row, color=MUTED, lw=1, zorder=0)
-        for off, (k, color, marker, _) in zip((-0.18, 0, 0.18), methods):
-            v = max(values[k], 1)
-            ax.plot(v, row + off, marker, color=color, ms=9, mec="white", mew=1)
-            ax.text(v * 1.15, row + off, f"{values[k]:.0f} m", va="center", fontsize=8, color=TEXT)
+        for off, (k, color, marker, _) in zip((-0.2, 0, 0.2), methods):
+            r, m = values[k]
+            ax.plot(r, row + off, marker, color=color, ms=9, mec="white", mew=1)
+            ax.text(r + pad, row + off, f"{r:.0f} m (median {m:.0f})", va="center", fontsize=8, color=TEXT)
         if note:
-            ax.text(1.2, row + 0.36, note, fontsize=8, color="#666666", va="center")
+            ax.text(pad, row + 0.4, note, fontsize=8, color="#666666", va="center")
     ax.set_yticks(range(len(rows)))
     ax.set_yticklabels([r[0] for r in rows], fontsize=9)
     ax.set_ylim(len(rows) - 0.5, -0.6)
-    ax.set_xscale("log")
-    ax.set_xlim(1, 10000)
+    ax.set_xlim(0, top * 1.45)   # room for the value labels
     ax.grid(axis="y", visible=False)
 
 
@@ -286,10 +303,10 @@ def summary_along_sideways(ax, d, methods):
             ex = [a - b for a, b in zip(nums(d, f"{k}_e"), raw_e)]
             ey = [a - b for a, b in zip(nums(d, f"{k}_n"), raw_n)]
             comp = [x * u + y * v if along else x * v - y * u for x, y, u, v in zip(ex, ey, ue, un)]
-            vals[k] = rms(comp)
+            vals[k] = (rms(comp), median([abs(c) for c in comp]))
         rows.append((label, vals, None))
     dot_rows(ax, rows, methods)
-    style(ax, "4. Average error, split by direction", "RMS error (m, log scale)", "")
+    style(ax, "4. Error split by direction (marker = RMS)", "error (m)", "")
 
 
 def summary_by_gap(ax, t, gaps, err, methods, LONG_GAP):
@@ -299,9 +316,10 @@ def summary_by_gap(ax, t, gaps, err, methods, LONG_GAP):
     for label, test in buckets:
         idx = [i for i in range(1, len(t)) if test(gaps[i])]
         if idx:
-            rows.append((label, {k: rms([err[k][i] for i in idx]) for k, *_ in methods}, f"{len(idx)} positions"))
+            rows.append((label, {k: (rms([err[k][i] for i in idx]), median([err[k][i] for i in idx]))
+                                 for k, *_ in methods}, f"{len(idx)} positions"))
     dot_rows(ax, rows, methods)
-    style(ax, "4. Average error, grouped by how long since the previous position", "RMS error (m, log scale)", "")
+    style(ax, "4. Error grouped by time since the previous position (marker = RMS)", "error (m)", "")
 
 
 if __name__ == "__main__":

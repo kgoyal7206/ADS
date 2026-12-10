@@ -9,7 +9,11 @@
 //
 // Output (for demos/plot_demos.py), in build/demos/:
 //   <name>_fixes.csv  one row per decoded position: truth, raw, filter decision
-//   <name>_track.csv  every 0.1 s: truth and the Kalman estimate (only with the filter)
+//   <name>_track.csv  every 0.1 s: truth, dead reckoning and the filter estimates
+//                     (only with a filter)
+//
+// Errors are reported as RMS and median. Dead reckoning (no filter) = latest
+// decoded position + latest decoded velocity x time since that position.
 #pragma once
 #include "decode.hpp"
 #include "encode.hpp"
@@ -79,8 +83,18 @@ inline const char* decision(Imm::Result r) {
 // Which filters to run on the same messages
 struct Filters { bool kalman = false; bool imm = false; };
 
-struct Stats { double rms = 0; int rejected = 0, resets = 0; };
-struct Summary { double raw_rms = 0; int positions = 0; Stats kf, imm; };
+struct Stats { double rms = 0, median = 0; int rejected = 0, resets = 0; };
+struct Summary { double raw_rms = 0, raw_median = 0; int positions = 0; Stats dr, kf, imm; };
+
+inline void finish(Stats& st, std::vector<double> err) {
+    if (err.empty()) return;
+    double sq = 0;
+    for (double x : err) sq += x * x;
+    st.rms = std::sqrt(sq / err.size());
+    std::sort(err.begin(), err.end());
+    size_t k = err.size() / 2;
+    st.median = err.size() % 2 ? err[k] : 0.5 * (err[k - 1] + err[k]);
+}
 
 inline FILE* open_csv(const std::string& name) {
     std::string path = "build/demos/" + name;
@@ -110,11 +124,12 @@ inline Summary run(const std::string& name, const Flight& flight, Filters use) {
     FILE* fixes = name.empty() ? nullptr : open_csv(name + "_fixes.csv");
     FILE* track = (name.empty() || !any_filter) ? nullptr : open_csv(name + "_track.csv");
     if (fixes) std::fprintf(fixes, "t,true_e,true_n,raw_e,raw_n,kf_decision,imm_decision\n");
-    if (track) std::fprintf(track, "t,true_e,true_n,kf_e,kf_n,imm_e,imm_n,p_straight,p_right,p_left\n");
+    if (track) std::fprintf(track, "t,true_e,true_n,kf_e,kf_n,imm_e,imm_n,p_straight,p_right,p_left,dr_e,dr_n\n");
 
     Summary sum;
-    double kf_sq = 0, imm_sq = 0;
-    int n_track = 0;
+    std::vector<double> raw_err, dr_err, kf_err, imm_err;
+    bool have_raw = false, have_vel = false;   // for dead reckoning
+    double last_e = 0, last_n = 0, last_t = 0, last_ve = 0, last_vn = 0;
 
     // Walk through time in 0.1 s ticks; messages arrive at whole and half seconds
     for (int tick = 10; tick <= (N_POSITIONS + 1) * 10; ++tick) {
@@ -135,8 +150,8 @@ inline Summary run(const std::string& name, const Flight& flight, Filters use) {
                 if (use.imm)    id = decision(imm.update_position(re, rn, t));
                 if (fixes) std::fprintf(fixes, "%.1f,%.2f,%.2f,%.2f,%.2f,%s,%s\n", t, s.e, s.n, re, rn, kd, id);
 
-                sum.raw_rms += std::pow(std::hypot(re - s.e, rn - s.n), 2);
-                sum.positions++;
+                raw_err.push_back(std::hypot(re - s.e, rn - s.n));
+                last_e = re; last_n = rn; last_t = t; have_raw = true;
                 sum.kf.rejected  += std::string(kd) == "rejected";
                 sum.kf.resets    += std::string(kd) == "reset";
                 sum.imm.rejected += std::string(id) == "rejected";
@@ -152,6 +167,7 @@ inline Summary run(const std::string& name, const Flight& flight, Filters use) {
             if (auto v = get_velocity(msg)) {
                 double a = v->angle_deg * PI / 180, spd = v->speed_kt * MPS_PER_KT;
                 double east = spd * std::sin(a), north = spd * std::cos(a);
+                last_ve = east; last_vn = north; have_vel = true;
                 if (use.kalman) { kf_e.update_velocity(east, t); kf_n.update_velocity(north, t); }
                 if (use.imm)    imm.update_velocity(east, north, t);
             }
@@ -161,45 +177,55 @@ inline Summary run(const std::string& name, const Flight& flight, Filters use) {
         bool ready = (!use.kalman || kf_e.initialised()) && (!use.imm || imm.initialised());
         if (any_filter && ready) {
             double ke = NAN, kn = NAN, ie = NAN, in = NAN;
-            double ps = NAN, pr = NAN, pl = NAN;
+            double ps = NAN, pr = NAN, pl = NAN, de = NAN, dn = NAN;
+            if (have_raw && have_vel) {
+                de = last_e + last_ve * (t - last_t);
+                dn = last_n + last_vn * (t - last_t);
+                dr_err.push_back(std::hypot(de - s.e, dn - s.n));
+            }
             if (use.kalman) {
                 ke = kf_e.predicted_position(t);
                 kn = kf_n.predicted_position(t);
-                kf_sq += std::pow(std::hypot(ke - s.e, kn - s.n), 2);
+                kf_err.push_back(std::hypot(ke - s.e, kn - s.n));
             }
             if (use.imm) {
                 imm.predicted_position(t, ie, in);
-                imm_sq += std::pow(std::hypot(ie - s.e, in - s.n), 2);
+                imm_err.push_back(std::hypot(ie - s.e, in - s.n));
                 ps = pr = pl = 0;
                 for (int i = 0; i < imm.model_count(); ++i) {
                     double r = imm.rate_dps(i), p = imm.probabilities()[i];
                     (r == 0 ? ps : r > 0 ? pr : pl) += p;
                 }
             }
-            n_track++;
-            if (track) std::fprintf(track, "%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f\n",
-                                    t, s.e, s.n, ke, kn, ie, in, ps, pr, pl);
+            if (track) std::fprintf(track, "%.1f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.3f,%.3f,%.3f,%.2f,%.2f\n",
+                                    t, s.e, s.n, ke, kn, ie, in, ps, pr, pl, de, dn);
         }
     }
     if (fixes) std::fclose(fixes);
     if (track) std::fclose(track);
 
-    sum.raw_rms = std::sqrt(sum.raw_rms / sum.positions);
-    if (n_track) {
-        sum.kf.rms  = std::sqrt(kf_sq / n_track);
-        sum.imm.rms = std::sqrt(imm_sq / n_track);
-    }
+    Stats raw;
+    finish(raw, raw_err);
+    sum.raw_rms = raw.rms;
+    sum.raw_median = raw.median;
+    sum.positions = int(raw_err.size());
+    finish(sum.dr, dr_err);
+    finish(sum.kf, kf_err);
+    finish(sum.imm, imm_err);
     return sum;
 }
 
 inline void print_summary(const Summary& s, Filters use) {
-    std::printf("Raw decoded positions:  average error %5.1f m (%d positions)\n", s.raw_rms, s.positions);
+    std::printf("Raw decoded positions:  error RMS %5.1f m, median %5.1f m (%d positions)\n",
+                s.raw_rms, s.raw_median, s.positions);
+    if (use.kalman || use.imm)
+        std::printf("Dead reckoning:         error RMS %5.1f m, median %5.1f m\n", s.dr.rms, s.dr.median);
     if (use.kalman)
-        std::printf("Kalman (straight only): average error %5.1f m   rejected %d, resets %d\n",
-                    s.kf.rms, s.kf.rejected, s.kf.resets);
+        std::printf("Kalman (straight only): error RMS %5.1f m, median %5.1f m   rejected %d, resets %d\n",
+                    s.kf.rms, s.kf.median, s.kf.rejected, s.kf.resets);
     if (use.imm)
-        std::printf("IMM (straight + turns): average error %5.1f m   rejected %d, resets %d\n",
-                    s.imm.rms, s.imm.rejected, s.imm.resets);
+        std::printf("IMM (straight + turns): error RMS %5.1f m, median %5.1f m   rejected %d, resets %d\n",
+                    s.imm.rms, s.imm.median, s.imm.rejected, s.imm.resets);
 }
 
 }  // namespace sim
