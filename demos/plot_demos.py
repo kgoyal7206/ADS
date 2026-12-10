@@ -146,6 +146,166 @@ def plot(name, title, turn_start, show_kf, show_imm, mark):
     print("wrote", out)
 
 
+RECORDED = {
+    "demo5": dict(title="Demo 5: a real recorded flight (adsb.lol): how well does each method predict "
+                        "the next position?",
+                  turn_label="reported by the aircraft", run="build/demo5_recorded_flight.exe <recording>"),
+    "demo6": dict(title="Demo 6: real raw ADS-B messages (aircraft 406B90, pyModeS sample, 2016) "
+                        "through our decoder and filters",
+                  turn_label="from the velocity messages (change of track)", run="build/demo6_real_raw.exe"),
+}
+
+
+def plot_recorded(name, title, turn_label, run):
+    """Demos 5 and 6: real flights. There is no true path, so we judge
+    PREDICTIONS: where each method expected the aircraft just before each new
+    position arrived, compared with the position that then arrived."""
+    d = read(DIR / f"{name}.csv")
+    if d is None:
+        print(f"skipped {name}: run {run} first")
+        return
+
+    LONG_GAP = 15.0   # seconds without a position that we call a "long gap"
+    t = nums(d, "t")
+    raw_e, raw_n = nums(d, "raw_e"), nums(d, "raw_n")
+    gaps = [None] + [b - a for a, b in zip(t, t[1:])]
+    methods = (("dr", TRUTH, "o", "dead reckoning (no filter)"),
+               ("kf", KALMAN, "s", "Kalman, straight only"),
+               ("imm", IMM, "D", "IMM, straight + turns"))
+    err = {k: errors(nums(d, f"{k}_e"), nums(d, f"{k}_n"), raw_e, raw_n) for k, *_ in methods}
+
+    fig = plt.figure(figsize=(15, 9.5))
+    grid = fig.add_gridspec(2, 2, width_ratios=[1, 1.35], height_ratios=[1.5, 1], hspace=0.38, wspace=0.18)
+    ax_path = fig.add_subplot(grid[0, 0])
+    ax_err = fig.add_subplot(grid[0, 1])
+    ax_turn = fig.add_subplot(grid[1, 0])
+    ax_gap = fig.add_subplot(grid[1, 1])
+    fig.suptitle(title, fontsize=13, color=TEXT, x=0.01, ha="left")
+
+    # ---- 1. Path: solid where data is regular, dashed across long gaps ----------
+    km = lambda v: v / 1000
+    for i in range(1, len(t)):
+        long = gaps[i] > LONG_GAP
+        ax_path.plot([km(raw_e[i - 1]), km(raw_e[i])], [km(raw_n[i - 1]), km(raw_n[i])],
+                     "--" if long else "-", color=RAW if not long else "#bbbbbb", lw=1.5, zorder=1)
+    ax_path.plot([km(x) for x in raw_e], [km(y) for y in raw_n], "o", color=RAW,
+                 ms=2.5 if len(t) > 200 else 4, mec="none" if len(t) > 200 else "white",
+                 zorder=2, label="reported positions")
+    any_gap = any(g and g > LONG_GAP for g in gaps)
+    if any_gap:
+        ax_path.plot([], [], "--", color="#bbbbbb", lw=1.5, label=f"no data for over {LONG_GAP:.0f} s")
+    ax_path.plot(km(raw_e[0]), km(raw_n[0]), "o", color=TEXT, ms=8, zorder=3, label="start")
+    if name == "demo5":
+        ax_path.annotate("right turn", xy=(12.5, 23), xytext=(17, 18), fontsize=9, color="#666666",
+                         arrowprops=dict(arrowstyle="->", color="#999999"))
+    ax_path.set_aspect("equal", adjustable="datalim")
+    style(ax_path, "1. The flight, seen from above", "east (km)", "north (km)")
+    ax_path.legend(fontsize=8, frameon=False, loc="lower right")
+
+    # ---- 2. Prediction error of every position, log scale ------------------------
+    for i in range(1, len(t)):
+        if gaps[i] > LONG_GAP:
+            ax_err.axvspan(t[i - 1], t[i], color="#f2f2f2", zorder=0)
+    if any_gap:
+        ax_err.text(0.995, 0.97, "shaded = no data for over 15 s", transform=ax_err.transAxes,
+                    fontsize=8, color="#666666", ha="right", va="top")
+    dense = len(t) > 200
+    for k, color, marker, label in methods:
+        if dense:   # too many dots to read: show the RMS over a sliding 30 s window instead
+            roll = []
+            for i, ti in enumerate(t):
+                win = [err[k][j] for j in range(i, -1, -1) if ti - t[j] <= 30]
+                roll.append(rms(win))
+            ax_err.plot(t, roll, "-", color=color, lw=2, label=f"{label}: RMS {rms(err[k]):.0f} m")
+        else:
+            ax_err.plot(t, [max(e, 1) for e in err[k]], marker, color=color, ms=5, mec="white",
+                        mew=0.6, alpha=0.9, linestyle="none", label=f"{label}: RMS {rms(err[k]):.0f} m")
+    ax_err.set_yscale("log")
+    ax_err.set_ylim(1, 10000)
+    style(ax_err, "2. Prediction error, averaged over the last 30 s" if dense else
+          "2. Error of each prediction (one dot per position received)", "time (s)", "error (m, log scale)")
+    ax_err.legend(fontsize=8.5, frameon=False, loc="upper left")
+
+    # ---- 3. Turn rate: aircraft's report vs IMM's belief ---------------------
+    rep = [float(x) if x not in ("", "nan") else math.nan for x in d["reported_turn_dps"]]
+    valid = [r if abs(r) <= 6 else math.nan for r in rep]   # |rate| > 6 deg/s is a bad value from the feed
+    hidden = sum(1 for r in rep if not math.isnan(r) and abs(r) > 6)
+    ax_turn.axhline(0, color="#bbbbbb", lw=0.8)
+    ax_turn.plot(t, valid, "o", color=TRUTH, ms=3 if len(t) > 200 else 4, label=turn_label, zorder=2)
+    ax_turn.step(t, nums(d, "imm_turn_dps"), where="post", color=IMM, lw=1.2 if len(t) > 200 else 2,
+                 label="IMM's estimate", zorder=1)
+    ax_turn.set_ylim(-3.5, 3.5)
+    style(ax_turn, "3. Turn rate (+ = turning right)", "time (s)", "deg/s")
+    if name == "demo5":
+        note = f" ({hidden} invalid reports of -8°/s hidden)" if hidden else ""
+        ax_turn.text(0.0, -0.32, "Reported values are often missing from the feed" + note,
+                     transform=ax_turn.transAxes, fontsize=8, color="#666666")
+    ax_turn.legend(fontsize=8.5, frameon=False, loc="upper left")
+
+    # ---- 4. Summary ---------------------------------------------------------------
+    if "dir_e" in d:
+        summary_along_sideways(ax_gap, d, methods)
+    else:
+        summary_by_gap(ax_gap, t, gaps, err, methods, LONG_GAP)
+
+    fig.text(0.01, 0.01, "Each method predicts where the aircraft will be just BEFORE a new position arrives; "
+             "the error is the distance to the position that then arrives. Real data has no 'true path', "
+             "so this is how we judge a tracker.", fontsize=8.5, color="#666666")
+    out = DIR / f"{name}.png"
+    fig.savefig(out, dpi=110, facecolor="white", bbox_inches="tight")
+    plt.close(fig)
+    print("wrote", out)
+
+
+def dot_rows(ax, rows, methods):
+    """One row per category, one marker per method, value labels: a log-scale dot plot."""
+    for row, (_, values, note) in enumerate(rows):
+        ax.axhline(row, color=MUTED, lw=1, zorder=0)
+        for off, (k, color, marker, _) in zip((-0.18, 0, 0.18), methods):
+            v = max(values[k], 1)
+            ax.plot(v, row + off, marker, color=color, ms=9, mec="white", mew=1)
+            ax.text(v * 1.15, row + off, f"{values[k]:.0f} m", va="center", fontsize=8, color=TEXT)
+        if note:
+            ax.text(1.2, row + 0.36, note, fontsize=8, color="#666666", va="center")
+    ax.set_yticks(range(len(rows)))
+    ax.set_yticklabels([r[0] for r in rows], fontsize=9)
+    ax.set_ylim(len(rows) - 0.5, -0.6)
+    ax.set_xscale("log")
+    ax.set_xlim(1, 10000)
+    ax.grid(axis="y", visible=False)
+
+
+def summary_along_sideways(ax, d, methods):
+    raw_e, raw_n = nums(d, "raw_e"), nums(d, "raw_n")
+    ue, un = nums(d, "dir_e"), nums(d, "dir_n")
+    rows = []
+    for label, along in (("along the track\n(limited by 1 s timestamps)", True),
+                         ("sideways\n(shows turn following)", False)):
+        vals = {}
+        for k, *_ in methods:
+            ex = [a - b for a, b in zip(nums(d, f"{k}_e"), raw_e)]
+            ey = [a - b for a, b in zip(nums(d, f"{k}_n"), raw_n)]
+            comp = [x * u + y * v if along else x * v - y * u for x, y, u, v in zip(ex, ey, ue, un)]
+            vals[k] = rms(comp)
+        rows.append((label, vals, None))
+    dot_rows(ax, rows, methods)
+    style(ax, "4. Average error, split by direction", "RMS error (m, log scale)", "")
+
+
+def summary_by_gap(ax, t, gaps, err, methods, LONG_GAP):
+    buckets = (("gap under 3 s", lambda g: g < 3), ("gap 3 to 15 s", lambda g: 3 <= g <= LONG_GAP),
+               (f"gap over {LONG_GAP:.0f} s", lambda g: g > LONG_GAP))
+    rows = []
+    for label, test in buckets:
+        idx = [i for i in range(1, len(t)) if test(gaps[i])]
+        if idx:
+            rows.append((label, {k: rms([err[k][i] for i in idx]) for k, *_ in methods}, f"{len(idx)} positions"))
+    dot_rows(ax, rows, methods)
+    style(ax, "4. Average error, grouped by how long since the previous position", "RMS error (m, log scale)", "")
+
+
 if __name__ == "__main__":
     for name, settings in DEMOS.items():
         plot(name, *settings)
+    for name, settings in RECORDED.items():
+        plot_recorded(name, **settings)

@@ -45,7 +45,10 @@ public:
     Imm() : Imm(Config{}) {}
     explicit Imm(Config cfg);
 
-    Result update_position(double east_m, double north_m, double t);
+    // time_std_s: how uncertain the measurement's TIME is (s). A position taken at
+    // an uncertain time is uncertain along the direction of travel by speed x
+    // time_std, so that error is added along each model's velocity. 0 = exact time.
+    Result update_position(double east_m, double north_m, double t, double time_std_s = 0.0);
     Result update_velocity(double east_mps, double north_mps, double t);
 
     bool initialised() const { return initialised_; }
@@ -73,7 +76,8 @@ private:
     static Mat4 process_noise(double accel, double dt);
 
     void start(double e, double n, double t);
-    Result update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std, double t, int kind);
+    Result update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std, double t, int kind,
+                  double time_std_s = 0.0);
 
     Config cfg_;
     std::vector<Model> models_;

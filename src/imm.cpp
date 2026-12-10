@@ -87,7 +87,8 @@ void Imm::predicted_position(double t, double& e, double& n) const {
 
 // One IMM step for a measurement z = H x + noise, at time t.
 // kind: 0 = position, 1 = velocity (for the rejection counters).
-Imm::Result Imm::update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std, double t, int kind) {
+Imm::Result Imm::update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std, double t, int kind,
+                        double time_std_s) {
     const int M = int(models_.size());
     double dt = std::max(0.0, t - t_);
 
@@ -128,8 +129,15 @@ Imm::Result Imm::update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std
     std::vector<double> d2(M);
     double best = 1e300;
     for (int j = 0; j < M; ++j) {
+        // Timing uncertainty: extra error along this model's velocity, (v * time_std)^2
+        Mat<2, 2> Rj = R;
+        if (time_std_s > 0) {
+            double ve = models_[j].x(2, 0), vn = models_[j].x(3, 0), ts2 = time_std_s * time_std_s;
+            Rj(0, 0) += ts2 * ve * ve;  Rj(0, 1) += ts2 * ve * vn;
+            Rj(1, 0) += ts2 * vn * ve;  Rj(1, 1) += ts2 * vn * vn;
+        }
         y[j] = z - H * models_[j].x;
-        S[j] = H * models_[j].P * H.T() + R;
+        S[j] = H * models_[j].P * H.T() + Rj;
         d2[j] = (y[j].T() * inverse(S[j]) * y[j])(0, 0);   // squared distance in sigmas
         best = std::min(best, d2[j]);
     }
@@ -173,7 +181,7 @@ Imm::Result Imm::update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std
     return Result::Accepted;
 }
 
-Imm::Result Imm::update_position(double e, double n, double t) {
+Imm::Result Imm::update_position(double e, double n, double t, double time_std_s) {
     if (!initialised_) {
         start(e, n, t);
         return Result::Initialised;
@@ -184,7 +192,7 @@ Imm::Result Imm::update_position(double e, double n, double t) {
     Mat<2, 1> z;
     z(0, 0) = e;
     z(1, 0) = n;
-    return update(H, z, cfg_.pos_noise_m, t, 0);
+    return update(H, z, cfg_.pos_noise_m, t, 0, time_std_s);
 }
 
 Imm::Result Imm::update_velocity(double ve, double vn, double t) {
