@@ -69,6 +69,14 @@ void Imm::start(double e, double n, double t) {
     rejects_in_a_row_[0] = rejects_in_a_row_[1] = 0;
 }
 
+// Model probabilities to predict with after dt seconds without an update
+std::vector<double> Imm::probabilities_after_gap(double dt) const {
+    if (dt <= cfg_.gap_reset_s) return mu_;
+    std::vector<double> mu(mu_.size(), (1.0 - cfg_.gap_straight_prob) / (mu_.size() - 1));
+    mu[0] = cfg_.gap_straight_prob;
+    return mu;
+}
+
 Imm::Vec4 Imm::state() const {
     Vec4 x;
     for (size_t i = 0; i < models_.size(); ++i) x = x + models_[i].x * mu_[i];
@@ -78,10 +86,11 @@ Imm::Vec4 Imm::state() const {
 void Imm::predicted_position(double t, double& e, double& n) const {
     e = n = 0;
     double dt = std::max(0.0, t - t_);
+    std::vector<double> mu = probabilities_after_gap(dt);
     for (size_t i = 0; i < models_.size(); ++i) {
         Vec4 x = transition(models_[i].rate_dps, dt) * models_[i].x;
-        e += mu_[i] * x(0, 0);
-        n += mu_[i] * x(1, 0);
+        e += mu[i] * x(0, 0);
+        n += mu[i] * x(1, 0);
     }
 }
 
@@ -91,6 +100,7 @@ Imm::Result Imm::update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std
                         double time_std_s) {
     const int M = int(models_.size());
     double dt = std::max(0.0, t - t_);
+    mu_ = probabilities_after_gap(dt);   // long gap: favour straight flight
 
     // 1. Mixing. c[j] = chance of being in model j after this step (before
     //    looking at the measurement). Each model j starts from a blend of all
@@ -182,6 +192,7 @@ Imm::Result Imm::update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std
 }
 
 Imm::Result Imm::update_position(double e, double n, double t, double time_std_s) {
+    if (initialised_ && t - t_ > cfg_.gap_reinit_s) initialised_ = false;   // track too old: restart
     if (!initialised_) {
         start(e, n, t);
         return Result::Initialised;
@@ -200,6 +211,7 @@ Imm::Result Imm::update_velocity(double ve, double vn, double t) {
     z(0, 0) = ve;
     z(1, 0) = vn;
     last_vel_ = z;
+    if (initialised_ && t - t_ > cfg_.gap_reinit_s) initialised_ = false;   // wait for a position
     if (!initialised_) return Result::Waiting;
     Mat<2, 4> H;
     H(0, 2) = 1;

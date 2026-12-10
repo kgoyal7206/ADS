@@ -125,7 +125,8 @@ int main(int argc, char** argv) {
     FILE* out = std::fopen("build/demos/demo5.csv", "w");
     if (!out) { std::printf("Cannot write build/demos/demo5.csv (create build/demos)\n"); return 1; }
     std::fprintf(out, "t,raw_e,raw_n,hold_e,hold_n,dr_e,dr_n,kf_e,kf_n,imm_e,imm_n,"
-                      "kf_decision,imm_decision,imm_turn_dps,reported_turn_dps\n");
+                      "kf_decision,imm_decision,imm_turn_dps,reported_turn_dps,"
+                      "gap_s,imm_gap_s,p_straight_before,p_right_before,p_left_before\n");
 
     std::vector<double> err_hold, err_dr, err_kf, err_imm;
     bool have_pos = false, have_vel = false;
@@ -151,6 +152,11 @@ int main(int argc, char** argv) {
         double ke = kf_e.predicted_position(ev.t), kn = kf_n.predicted_position(ev.t);
         double ie = 0, in = 0;
         imm.predicted_position(ev.t, ie, in);
+        // IMM state just before this prediction: time since its last update of any
+        // kind, and its model probabilities (straight / any right turn / any left turn)
+        double imm_gap = ev.t - imm.time(), p_str = imm.probabilities()[0], p_r = 0, p_l = 0;
+        for (int i = 1; i < imm.model_count(); ++i)
+            (imm.rate_dps(i) > 0 ? p_r : p_l) += imm.probabilities()[i];
 
         auto re = kf_e.update_position(ev.a, ev.t);
         auto rn = kf_n.update_position(ev.b, ev.t);
@@ -170,9 +176,10 @@ int main(int argc, char** argv) {
             imm_rej += id >= 3;
             total_dt += ev.t - prev_t;
             ++n_pos;
-            std::fprintf(out, "%.3f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%s,%s,%.3f,%.3f\n",
+            std::fprintf(out, "%.3f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%s,%s,%.3f,%.3f,"
+                              "%.2f,%.2f,%.4f,%.4f,%.4f\n",
                          ev.t, ev.a, ev.b, he, hn, de, dn, ke, kn, ie, in, name(kd), name(id),
-                         turn, ev.track_rate);
+                         turn, ev.track_rate, ev.t - prev_t, imm_gap, p_str, p_r, p_l);
         }
         prev_e = ev.a; prev_n = ev.b; prev_t = ev.t; have_pos = true;
     }

@@ -38,6 +38,15 @@ public:
         double stay_prob       = 0.9;    // chance of staying in the same model between updates
         double gate_chi2       = 11.83;  // 2D equivalent of 3 sigma (chi-square, 2 dof, 99.7%)
         int    max_rejects     = 3;
+
+        // Long gaps. A turn model extrapolated over a long gap curves far away, and
+        // a real turn rarely lasts that long. So when the time since the last update
+        // exceeds gap_reset_s, the model probabilities are reset to favour straight
+        // flight (gap_straight_prob, the rest split across the turn models) before
+        // predicting. After gap_reinit_s the old track is dropped and restarted.
+        double gap_reset_s       = 10.0;
+        double gap_straight_prob = 0.9;
+        double gap_reinit_s      = 60.0;
     };
 
     enum class Result { Waiting, Initialised, Accepted, Rejected, Reset };
@@ -76,6 +85,7 @@ private:
     static Mat4 process_noise(double accel, double dt);
 
     void start(double e, double n, double t);
+    std::vector<double> probabilities_after_gap(double dt) const;
     Result update(const Mat<2, 4>& H, const Mat<2, 1>& z, double noise_std, double t, int kind,
                   double time_std_s = 0.0);
 

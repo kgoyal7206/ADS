@@ -5,6 +5,8 @@
 //   1. stays accurate and believes "straight" when flying straight
 //   2. detects a right turn and a left turn, and stays accurate through them
 //   3. rejects an outlier, and resets after 3 rejections in a row
+//   4. after a long gap, extrapolates straight instead of along a turn, and
+//      restarts the track after a very long gap
 #include "imm.hpp"
 
 #include <cmath>
@@ -116,11 +118,50 @@ static void test_outlier_and_reset() {
     check(std::fabs(imm.state()(1, 0) - 1900) < 1e-9, "reset restarts at the measurement");
 }
 
+// Sideways distance (m, + = right) of the IMM's prediction 'gap' seconds ahead
+// from the straight line through its current position along its current velocity
+static double sideways_after(const Imm& imm, double gap) {
+    Imm::Vec4 x = imm.state();
+    double e = 0, n = 0;
+    imm.predicted_position(imm.time() + gap, e, n);
+    double sp = std::hypot(x(2, 0), x(3, 0)), ue = x(2, 0) / sp, un = x(3, 0) / sp;
+    double de = e - x(0, 0), dn = n - x(1, 0);
+    return de * un - dn * ue;
+}
+
+static void test_long_gap() {
+    // Sharp right turn (3 deg/s), so the IMM is sure it's turning right
+    Imm imm;
+    double s, r, l;
+    fly(imm, 3.0, s, r, l);
+    check(r > 0.7, "gap: believes turning right before the gap");
+
+    // Short gap (5 s): the turn should still be followed. A 3 deg/s turn bends
+    // ~150 m off the straight line in 5 s.
+    check(sideways_after(imm, 5.0) > 100.0, "gap: short gap still extrapolates the turn");
+
+    // Long gap (30 s): straight flight is favoured, so the prediction stays close
+    // to the straight line. Continuing the 3 deg/s turn would put it ~4.4 km to
+    // the right (a quarter circle); allow 1% of the 6.9 km travelled.
+    double side = sideways_after(imm, 30.0);
+    check(std::fabs(side) < 69.0, "gap: 30 s gap extrapolates (nearly) straight, not curved");
+
+    // Very long gap (over 60 s): the old track is dropped
+    double t = imm.time() + 61.0;
+    check(imm.update_velocity(0, SPEED, t) == Imm::Result::Waiting, "gap: velocity after 61 s waits");
+    check(imm.update_position(1000, 2000, t + 0.5) == Imm::Result::Initialised,
+          "gap: position after 61 s restarts the track");
+    Imm::Vec4 x = imm.state();
+    check(x(0, 0) == 1000 && x(1, 0) == 2000 && x(3, 0) == SPEED,
+          "gap: restarted at the new position with the latest velocity");
+}
+
 int main() {
     test_straight();
     test_right_turn();
     test_left_turn_between_models();
     test_outlier_and_reset();
+    test_long_gap();
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
