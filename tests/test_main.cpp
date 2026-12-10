@@ -134,10 +134,35 @@ static void run_rejection_tests() {
     check(get_df(m) == 11 && !get_callsign(m), "non-ADS-B not decoded", df11);
 }
 
+// ---------------------------------------------------------------------------
+// 4. Operational status (TC 31). No real TC 31 vector is available, so this one
+//    is built from the field layout used by pyModeS's own (synthetic) tests:
+//    version 2, NIC supplement A 1, NACp 10, SIL 3, NIC baro 1.
+// ---------------------------------------------------------------------------
+static void run_operational_status_tests() {
+    uint64_t me_field = (uint64_t(31) << 51) | (uint64_t(2) << 13) | (uint64_t(1) << 12) |
+                        (uint64_t(10) << 8) | (uint64_t(3) << 4) | (uint64_t(1) << 3);
+    Msg m{};
+    m[0] = 0x8D; m[1] = 0x40; m[2] = 0x00; m[3] = 0x00;
+    for (int i = 0; i < 7; ++i) m[4 + i] = uint8_t(me_field >> (8 * (6 - i)));
+    uint32_t crc = compute_crc(m);
+    m[11] = uint8_t(crc >> 16); m[12] = uint8_t(crc >> 8); m[13] = uint8_t(crc);
+
+    const char* what = "synthetic TC 31";
+    check(crc_ok(m) && get_tc(m) == 31, "TC 31 message is valid", what);
+    auto s = get_operational_status(m);
+    check(s && s->subtype == 0 && s->version == 2, "TC 31 subtype and version", what);
+    check(s && s->nic_supp_a == 1 && s->nacp == 10, "TC 31 NIC supplement A and NACp", what);
+    check(nacp_to_metres(10) == 10.0 && nacp_to_metres(9) == 30.0 && !nacp_to_metres(0),
+          "NACp to metres", what);
+    check(!get_operational_status(*parse_hex("8D4840D6202CC371C32CE0576098")), "TC 4 is not TC 31", what);
+}
+
 int main() {
     run_message_tests();
     run_position_tests();
     run_rejection_tests();
+    run_operational_status_tests();
 
     std::printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

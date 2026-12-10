@@ -36,6 +36,22 @@ std::optional<std::string> get_callsign(const Msg& msg);  // TC 1-4
 std::optional<int> get_altitude(const Msg& msg);  // TC 9-18, feet
 std::optional<Velocity> get_velocity(const Msg& msg);  // TC 19
 
+// Operational status (TC 31): carries the position accuracy category NACp.
+// Version 0 transponders don't send NACp (the field is then meaningless).
+struct OperationalStatus {
+    int subtype;      // 0 = airborne, 1 = surface
+    int version;      // ADS-B version 0, 1 or 2
+    int nic_supp_a;
+    int nacp;         // navigation accuracy category, position (0 = unknown, 11 = best)
+};
+std::optional<OperationalStatus> get_operational_status(const Msg& msg);  // TC 31
+
+// NACp -> 95% horizontal position accuracy bound in metres (nullopt for 0 = unknown)
+std::optional<double> nacp_to_metres(int nacp);
+
+// Velocity accuracy field of a TC 19 message (NACv in v1/v2, NUCr in v0), 0-7
+std::optional<int> get_velocity_accuracy(const Msg& msg);
+
 // Airborne position (TC 9-18, 20-22) from one even and one odd CPR frame of
 // the same aircraft (globally unambiguous decoding). The position returned is
 // the one in the newer frame, so tell it which frame arrived last.

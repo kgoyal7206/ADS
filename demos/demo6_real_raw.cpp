@@ -27,6 +27,7 @@
 #include "imm.hpp"
 #include "kalman1d.hpp"
 #include "position_decode_pair.hpp"
+#include "raw_messages.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,34 +41,6 @@ static constexpr double PI         = 3.14159265358979323846;
 static constexpr double M_PER_DEG  = 111195.0;
 static constexpr double MPS_PER_KT = 0.514444;
 
-struct Line { double t; std::string hex; };
-
-// Accepts either 'timestamp,"hex",...' (pyModeS CSV) or 'timestamp hex' per line
-static std::vector<Line> read_messages(const char* path) {
-    std::ifstream in(path);
-    if (!in) {
-        std::printf("Cannot open %s\nDownload it from https://github.com/junzis/pyModeS/blob/master/"
-                    "tests/data/sample_data_adsb.csv\n", path);
-        std::exit(1);
-    }
-    std::vector<Line> out;
-    std::string line;
-    while (std::getline(in, line)) {
-        for (char& c : line) if (c == ',' || c == '"') c = ' ';
-        std::istringstream ss(line);
-        Line l;
-        if (ss >> l.t >> l.hex) out.push_back(l);
-    }
-    // Spread messages that share a whole-second timestamp evenly over that second
-    for (size_t i = 0; i < out.size();) {
-        size_t j = i;
-        while (j < out.size() && out[j].t == out[i].t) ++j;
-        for (size_t k = i; k < j; ++k) out[k].t += (k - i + 0.5) / double(j - i);
-        i = j;
-    }
-    return out;
-}
-
 static double rms(const std::vector<double>& v) {
     double s = 0; for (double x : v) s += x * x;
     return v.empty() ? 0 : std::sqrt(s / v.size());
@@ -75,7 +48,8 @@ static double rms(const std::vector<double>& v) {
 
 int main(int argc, char** argv) {
     const char* path = argc > 1 ? argv[1] : "data/raw/pymodes/sample_data_adsb.csv";
-    std::vector<Line> lines = read_messages(path);
+    std::vector<RawLine> lines = read_raw_messages(path);
+    spread_within_seconds(lines);
     if (lines.empty()) { std::printf("No messages in %s\n", path); return 1; }
 
     // Noise: the positions themselves are accurate to a few metres, but the
@@ -132,7 +106,7 @@ int main(int argc, char** argv) {
     int kf_rej = 0, imm_rej = 0;
     auto name = [](int r) { return r == 3 ? "rejected" : r == 4 ? "reset" : "accepted"; };
 
-    for (const Line& l : lines) {
+    for (const RawLine& l : lines) {
         double t = l.t - t0;
         auto m = parse_hex(l.hex);
         if (!m) { ++bad_hex; continue; }

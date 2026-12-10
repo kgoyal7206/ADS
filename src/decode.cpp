@@ -126,6 +126,28 @@ std::optional<Velocity> get_velocity(const Msg& m) {
 }
 
 
+std::optional<OperationalStatus> get_operational_status(const Msg& m) {
+    if (!is_adsb(m) || get_tc(m) != 31) return std::nullopt;
+    OperationalStatus s;
+    s.subtype    = me(m, 6, 3);
+    s.version    = me(m, 41, 3);
+    s.nic_supp_a = me(m, 44, 1);
+    s.nacp       = me(m, 45, 4);
+    return s;
+}
+
+std::optional<double> nacp_to_metres(int nacp) {
+    // DO-260B: 95% accuracy bound (EPU) for each NACp category
+    static const double bound[12] = {0, 18520, 7408, 3704, 1852, 926, 555.6, 185.2, 92.6, 30, 10, 3};
+    if (nacp < 1 || nacp > 11) return std::nullopt;
+    return bound[nacp];
+}
+
+std::optional<int> get_velocity_accuracy(const Msg& m) {
+    if (!is_adsb(m) || get_tc(m) != 19) return std::nullopt;
+    return int(me(m, 11, 3));
+}
+
 // ---------------------------------------------------------------------------
 // Position (CPR = Compact Position Reporting)
 //
